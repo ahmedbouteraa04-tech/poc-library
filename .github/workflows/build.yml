@@ -1,0 +1,78 @@
+name: Unpack ZIP and Build APK
+
+on:
+  push:
+    paths:
+      - "project.zip"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Extract project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f project.zip || { echo "project.zip was not found in repository root"; exit 1; }
+          mkdir -p _extracted
+          unzip -q project.zip -d _extracted
+
+          if [ -f "_extracted/pubspec.yaml" ]; then
+            SOURCE="_extracted"
+          else
+            mapfile -t PUBSPECS < <(find _extracted -mindepth 2 -maxdepth 3 -name pubspec.yaml -type f)
+            if [ "${#PUBSPECS[@]}" -ne 1 ]; then
+              echo "Could not identify a single Flutter project root in project.zip"
+              find _extracted -maxdepth 3 -type f | head -80
+              exit 1
+            fi
+            SOURCE="$(dirname "${PUBSPECS[0]}")"
+          fi
+
+          # Copy project contents into repository root without deleting the active workflow.
+          rsync -a --exclude='.git/' "$SOURCE"/ ./
+          test -f pubspec.yaml || { echo "pubspec.yaml did not reach repository root"; exit 1; }
+
+      - name: Generate Android platform files if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d android ]; then
+            flutter create --platforms=android --project-name=pdf_ai_editor --org=com.example .
+          fi
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-ai-editor-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
